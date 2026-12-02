@@ -1,0 +1,356 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Complaint-to-Case Creation — Case Intake Workbench</title>
+  <link rel="stylesheet" href="/static/app.css?v=4" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <div class="brand-badge" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M12 2L4 5v6.09c0 5.05 3.41 9.76 8 10.91 4.59-1.15 8-5.86 8-10.91V5l-8-3z"/>
+            <path d="M9 12l2 2 4-4"/>
+          </svg>
+        </div>
+        <div>
+          <div class="brand-title">
+            Complaint-to-Case Creation
+            <span class="pill pill-accent">BNS 2023 · Human-in-the-Loop</span>
+          </div>
+          <div class="brand-sub">AI-Assisted Complaint Intake · Enterprise Law Enforcement Decision Support</div>
+        </div>
+      </div>
+
+      <div class="officer-bar">
+        <label class="field-inline">
+          <span>Officer</span>
+          <input id="officerNameInput" type="text" value="Inspector R. Kulkarni" />
+        </label>
+        <label class="field-inline">
+          <span>Role</span>
+          <select id="officerRoleSelect">
+            <option value="Station Writer">Station Writer</option>
+            <option value="Investigating Officer" selected>Investigating Officer</option>
+            <option value="Station House Officer">Station House Officer</option>
+          </select>
+        </label>
+        <label class="field-inline">
+          <span>Station</span>
+          <input id="stationNameInput" type="text" value="Andheri West PS" />
+        </label>
+      </div>
+    </div>
+
+    <nav class="stepper-bar" aria-label="Workflow navigation">
+      <div class="stepper-inner">
+        <button type="button" class="step-tab active" data-view="intake">
+          <span class="step-num">1</span> Complaint Intake
+        </button>
+        <button type="button" class="step-tab" data-view="review" id="navReviewBtn" disabled>
+          <span class="step-num">2</span> AI Proposal &amp; Officer Review
+        </button>
+        <button type="button" class="step-tab" data-view="summary" id="navSummaryBtn" disabled>
+          <span class="step-num">3</span> Case Summary &amp; Audit
+        </button>
+        <button type="button" class="step-tab" data-view="registry">
+          <span class="step-num">4</span> Case Registry <span class="badge" id="navRegistryCount">0</span>
+        </button>
+      </div>
+    </nav>
+  </header>
+
+  <main class="container">
+    <!-- VIEW 1: INTAKE -->
+    <section id="view-intake" class="view active">
+      <div class="grid-intake">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2>Step 1 · Complaint Submission</h2>
+              <p class="muted">Submit raw complaints in text, Word (.docx), PDF, image scan, or audio recording.</p>
+            </div>
+            <span class="pill pill-neutral" id="engineStatusPill">Checking AI engine...</span>
+          </div>
+
+          <div class="form-group">
+            <label class="label">Intake Mode</label>
+            <div class="segmented" id="intakeModeToggle">
+              <button type="button" class="seg-btn active" data-mode="new_complaint">
+                A New Complaint Has Come In
+              </button>
+              <button type="button" class="seg-btn" data-mode="fir_already_registered">
+                FIR Is Already Registered
+              </button>
+            </div>
+          </div>
+
+          <div class="form-group hidden" id="existingFirGroup">
+            <label class="label" for="existingFirInput">Existing FIR Number</label>
+            <input id="existingFirInput" type="text" class="input" placeholder="e.g., FIR-2026-0419 / Andheri West" />
+          </div>
+
+          <div class="form-row-2">
+            <div class="form-group">
+              <label class="label" for="sourceFormatSelect">Source Format</label>
+              <select id="sourceFormatSelect" class="input">
+                <option value="text">Text / Typed Statement</option>
+                <option value="scanned_document">Scanned Document / PDF</option>
+                <option value="image">Photograph / Handwritten Image</option>
+                <option value="word_document">Word Document (.docx)</option>
+                <option value="recording">Audio Recording / Transcript</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label class="label" for="fileUploadInput">Attach File (Optional)</label>
+              <input id="fileUploadInput" type="file" class="input file-input"
+                     accept=".txt,.md,.docx,.pdf,.png,.jpg,.jpeg,.webp,.wav,.mp3,.m4a,.ogg,.webm" />
+            </div>
+          </div>
+
+          <div class="form-group">
+            <div class="label-row">
+              <label class="label" for="complaintTextInput">Complaint Narrative / Transcript</label>
+              <button type="button" class="btn btn-ghost btn-sm" id="clearInputBtn">Clear</button>
+            </div>
+            <textarea id="complaintTextInput" class="textarea" rows="11"
+              placeholder="Paste the complaint statement, handwritten OCR transcript, or recording transcript here..."></textarea>
+          </div>
+
+          <div class="action-row">
+            <button type="button" class="btn btn-primary btn-lg" id="analyzeBtn">
+              Analyze Complaint &amp; Propose Case Structure
+            </button>
+            <span class="muted small" id="intakeStatusMsg"></span>
+          </div>
+        </div>
+
+        <aside class="card">
+          <div class="card-header">
+            <div>
+              <h3>Sample Case Brief Facts</h3>
+              <p class="muted">Select a sample case brief to load realistic complaint facts across different BNS outcomes.</p>
+            </div>
+          </div>
+          <div id="samplesList" class="samples-list"></div>
+
+          <div class="guardrail-box">
+            <h4>Human-in-the-Loop Guarantee</h4>
+            <ul>
+              <li>AI proposals never auto-register an FIR or create a case.</li>
+              <li>Every extracted entity &amp; BNS section links to a source quote.</li>
+              <li>Rejected items and outcome overrides are logged for auditability.</li>
+            </ul>
+          </div>
+
+          <div class="recent-cases-box" id="recentCasesSidebar">
+            <div class="section-head" style="margin-bottom:8px;">
+              <h4>Stored Cases</h4>
+              <button type="button" class="btn btn-ghost btn-xs" id="openRegistryQuickBtn">View All &rarr;</button>
+            </div>
+            <div id="recentCasesList" class="samples-list"></div>
+          </div>
+        </aside>
+      </div>
+    </section>
+
+    <!-- VIEW 2: REVIEW WORKBENCH -->
+    <section id="view-review" class="view">
+      <div class="workbench">
+        <!-- Left Pane: Source Grounding -->
+        <aside class="card source-pane">
+          <div class="card-header">
+            <div>
+              <h3>Original Complaint Source</h3>
+              <p class="muted small" id="proposalMetaText">—</p>
+            </div>
+            <div class="timer-pill" id="reviewTimerPill">Review: 00:00</div>
+          </div>
+
+          <div id="qualityBanner" class="quality-banner hidden"></div>
+
+          <div class="source-hint muted small">
+            Click any <strong>Source Quote</strong> on the right to highlight the exact span below.
+          </div>
+          <div id="sourceDocumentViewer" class="source-doc"></div>
+        </aside>
+
+        <!-- Right Pane: Guided Review -->
+        <div class="review-pane">
+          <div class="review-tabs">
+            <button type="button" class="rtab active" data-rtab="entities">
+              1. People, IDs &amp; Facts <span class="badge" id="badgeEntities">0</span>
+            </button>
+            <button type="button" class="rtab" data-rtab="sections">
+              2. BNS Legal Sections <span class="badge" id="badgeSections">0</span>
+            </button>
+            <button type="button" class="rtab" data-rtab="outcome">
+              3. Outcome &amp; Approval <span class="badge badge-accent" id="badgeOutcome">—</span>
+            </button>
+          </div>
+
+          <!-- TAB A: ENTITIES -->
+          <div id="rtab-entities" class="rtab-panel active">
+            <div class="rtab-scroll">
+              <div class="card">
+                <div class="section-head">
+                  <div>
+                    <h3>Extracted People &amp; Roles</h3>
+                    <p class="muted small">Verify complainants, suspects, witnesses, and minor flags.</p>
+                  </div>
+                  <button type="button" class="btn btn-outline btn-sm" id="addPersonBtn">+ Add Person</button>
+                </div>
+                <div id="peopleList" class="item-stack"></div>
+              </div>
+
+              <div class="card">
+                <div class="section-head">
+                  <div>
+                    <h3>Phone Numbers &amp; Digital Identifiers</h3>
+                    <p class="muted small">Verify phone, UPI IDs, bank accounts, IFSC, PAN, and vehicle plates.</p>
+                  </div>
+                  <button type="button" class="btn btn-outline btn-sm" id="addIdentifierBtn">+ Add Identifier</button>
+                </div>
+                <div id="identifiersList" class="item-stack"></div>
+              </div>
+
+              <div class="card">
+                <div class="section-head">
+                  <div>
+                    <h3>Potential Offences &amp; Case Facts</h3>
+                    <p class="muted small">Review structured facts and preliminary offence signals.</p>
+                  </div>
+                </div>
+                <div id="offencesList" class="item-stack"></div>
+                <hr class="divider" />
+                <div id="factsList" class="item-stack"></div>
+              </div>
+            </div>
+
+            <div class="tab-footer">
+              <span class="muted small">Verify entities above, then proceed to legal sections.</span>
+              <button type="button" class="btn btn-primary" data-goto-rtab="sections">
+                Next: Review BNS Legal Sections &rarr;
+              </button>
+            </div>
+          </div>
+
+          <!-- TAB B: BNS SECTIONS -->
+          <div id="rtab-sections" class="rtab-panel">
+            <div class="rtab-scroll">
+              <div class="card">
+                <div class="section-head">
+                  <div>
+                    <h3>BNS Legal Section Recommendations</h3>
+                    <p class="muted small">Organized into 4 decision buckets with statutory ingredients, punishment, and probability.</p>
+                  </div>
+                  <div class="inline-picker">
+                    <select id="catalogSectionSelect" class="input input-sm"></select>
+                    <button type="button" class="btn btn-outline btn-sm" id="addCatalogSectionBtn">+ Add Section</button>
+                  </div>
+                </div>
+                <div id="legalBucketsContainer" class="buckets-stack"></div>
+              </div>
+            </div>
+
+            <div class="tab-footer">
+              <button type="button" class="btn btn-ghost" data-goto-rtab="entities">&larr; Back to Entities</button>
+              <button type="button" class="btn btn-primary" data-goto-rtab="outcome">
+                Next: Outcome Decision &amp; Approval &rarr;
+              </button>
+            </div>
+          </div>
+
+          <!-- TAB C: OUTCOME & APPROVAL -->
+          <div id="rtab-outcome" class="rtab-panel">
+            <div class="rtab-scroll">
+              <div class="card">
+                <div class="card-header">
+                  <div>
+                    <h3>Recommended Complaint Outcome</h3>
+                    <p class="muted small">Compare all 8 lawful outcomes and review why alternatives were excluded.</p>
+                  </div>
+                  <span class="pill pill-accent" id="recommendedOutcomePill">—</span>
+                </div>
+                <p id="outcomeSummaryText" class="outcome-summary"></p>
+
+                <div class="outcomes-grid" id="outcomesGrid"></div>
+
+                <div class="form-group" id="overrideReasonGroup">
+                  <label class="label" for="overrideReasonInput">
+                    Decision / Override Justification
+                    <span class="muted small" id="overrideReasonHint">(Required if overriding AI recommendation or choosing sensitive outcomes)</span>
+                  </label>
+                  <input id="overrideReasonInput" type="text" class="input"
+                    placeholder="Document legal/factual reason for final outcome selection..." />
+                </div>
+
+                <div class="form-group">
+                  <label class="label" for="officerNotesInput">Investigating Officer Remarks (Optional)</label>
+                  <textarea id="officerNotesInput" class="textarea" rows="3"
+                    placeholder="Additional station diary notes, verification checks requested, or evidence directives..."></textarea>
+                </div>
+              </div>
+            </div>
+
+            <div class="tab-footer approval-footer">
+              <div class="approval-footer-top">
+                <label class="checkbox-row approval-check-compact">
+                  <input type="checkbox" id="humanOversightCheckbox" />
+                  <span><strong>Human Oversight Sign-Off:</strong> I confirm I have verified the extracted facts, BNS sections, and outcome against the original complaint.</span>
+                </label>
+                <div class="error-text" id="approvalErrorText"></div>
+              </div>
+              <div class="approval-footer-actions">
+                <button type="button" class="btn btn-ghost" data-goto-rtab="sections">&larr; Back to Sections</button>
+                <button type="button" class="btn btn-success btn-lg" id="approveCreateCaseBtn">
+                  Approve &amp; Create Case Record
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- VIEW 3: CASE CREATION SUMMARY & AUDIT -->
+    <section id="view-summary" class="view">
+      <div id="caseSummaryContent"></div>
+    </section>
+
+    <!-- VIEW 4: CASE REGISTRY -->
+    <section id="view-registry" class="view">
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h3>Case Registry (Created Cases)</h3>
+            <p class="muted small">All human-approved cases stored in SQLite. Click any case row to view its full details.</p>
+          </div>
+          <div class="inline-picker">
+            <input id="registrySearchInput" type="search" class="input input-sm" placeholder="Search Case ID, officer, outcome..." />
+            <button type="button" class="btn btn-outline btn-sm" id="refreshRegistryBtn">Refresh</button>
+          </div>
+        </div>
+        <div id="casesTableContainer"></div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Simple Modal for Reject Reason / Add Entity -->
+  <div id="modalBackdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <h3 id="modalTitle">Action</h3>
+      <div id="modalBody"></div>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-ghost" id="modalCancelBtn">Cancel</button>
+        <button type="button" class="btn btn-primary" id="modalConfirmBtn">Confirm</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/static/app.js?v=4"></script>
+</body>
+</html>

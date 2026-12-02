@@ -1,0 +1,10 @@
+.git
+.vercel
+.pytest_cache
+.pytest_tmp
+__pycache__
+*.pyc
+tests
+data/*.db
+samples
+.env
