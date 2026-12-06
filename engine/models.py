@@ -234,3 +234,114 @@ class CreatedCase(BaseModel):
     accepted_recommendations: int
     modified_recommendations: int
     created_at: str
+
+
+# --- Whole-Case Copilot & Verified Law Models (COP-01, LKN-01..03, COP-14) ---
+
+LawReleaseId = Literal["national_2026_11", "maharashtra_2026_11"]
+ArtifactType = Literal[
+    "CDR Analysis",
+    "Bank Statement",
+    "Witness Statement",
+    "IP / OSINT Log",
+    "Investigation Plan",
+    "Evidence Note",
+]
+
+
+class CaseArtifact(BaseModel):
+    artifact_id: str
+    case_id: str
+    artifact_type: ArtifactType
+    title: str
+    content: str
+    added_by: str
+    created_at: str
+
+
+class CaseBundle(BaseModel):
+    case_id: str
+    bundle_hash: str
+    stale: bool = False
+    area_counts: dict[str, int] = Field(default_factory=dict)
+    markdown: str
+    updated_at: str
+
+
+class IngredientVerdict(BaseModel):
+    ingredient: str
+    status: Literal["Satisfied", "Not satisfied", "Not established"]
+    evidence_quote: str = ""
+    source_area: str = ""
+
+
+class LegalVerdictCard(BaseModel):
+    section_code: str
+    act: str
+    title: str
+    verdict: Literal["Applies", "Does not apply", "Fits better"]
+    advisory_label: str = "Advisory guidance — not a legal ruling"
+    punishment: str
+    classification: str
+    ingredients: list[IngredientVerdict] = Field(default_factory=list)
+    comparison_note: str = ""
+
+
+class PinpointSource(BaseModel):
+    source_type: Literal["Law Release", "Case Bundle", "Untrusted Web"]
+    citation: str
+    excerpt: str
+    page_ref: str = ""
+    release_id: str = ""
+
+
+class WithheldClaim(BaseModel):
+    claim_text: str
+    reason_code: Literal[
+        "NO_VERIFIED_SOURCE",
+        "QUOTE_MISMATCH_ON_PAGE",
+        "WRONG_PROVISION",
+        "WRONG_LAW_EDITION",
+    ]
+    reason_detail: str
+
+
+class WebApprovalRequest(BaseModel):
+    approval_id: str
+    proposed_query: str
+    contains_pii: bool = False
+    pii_warnings: list[str] = Field(default_factory=list)
+    provider_configured: bool = False
+    status: Literal["pending_approval", "approved", "refused"] = "pending_approval"
+
+
+class CopilotQueryRequest(BaseModel):
+    question: str = Field(min_length=2)
+    law_release: LawReleaseId = "national_2026_11"
+    approved_web_query: str = ""
+    web_approval_action: Literal["none", "approve", "refuse"] = "none"
+
+
+class CopilotResponse(BaseModel):
+    query_id: str
+    query_fingerprint: str
+    case_id: str
+    law_release: LawReleaseId
+    law_release_label: str
+    bundle_stale: bool
+    bundle_updated_at: str
+    answer: str
+    leads_notice: str = ""
+    verdict_cards: list[LegalVerdictCard] = Field(default_factory=list)
+    sources: list[PinpointSource] = Field(default_factory=list)
+    withheld_claims: list[WithheldClaim] = Field(default_factory=list)
+    web_approval: WebApprovalRequest | None = None
+    review_card_notice: str = ""
+    prompt_injection_guarded: bool = True
+
+
+class CopilotFeedbackPayload(BaseModel):
+    query_id: str
+    rating: Literal["up", "down"]
+    comment: str = ""
+

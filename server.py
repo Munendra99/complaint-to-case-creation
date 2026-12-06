@@ -17,9 +17,13 @@ from starlette.staticfiles import StaticFiles
 from engine import (
     ALL_BUCKETS,
     ALL_OUTCOMES,
+    LAW_RELEASES,
     SAMPLE_COMPLAINTS,
     CaseApprovalPayload,
+    CopilotFeedbackPayload,
+    CopilotQueryRequest,
     analyze_complaint,
+    answer_copilot_question,
     parse_uploaded_complaint,
 )
 from engine.bns_catalog import BNS_CATALOG
@@ -187,7 +191,102 @@ def create_app(db_path: str | Path = DB_PATH) -> Starlette:
                 "source_format": proposal.source_format,
                 "original_filename": proposal.original_filename,
             }
+        bundle = store.get_bundle(case_id) or store.refresh_bundle(case_id)
+        artifacts = store.list_artifacts(case_id)
+        data["bundle"] = bundle.model_dump()
+        data["artifacts"] = [a.model_dump() for a in artifacts]
         return JSONResponse(data)
+
+    async def get_law_releases(request: Request) -> JSONResponse:
+        return JSONResponse(
+            {
+                "releases": [
+                    {
+                        "id": rid,
+                        "label": rel["label"],
+                        "edition": rel["edition"],
+                        "sections_count": len(rel["provisions"]),  # type: ignore[arg-type]
+                    }
+                    for rid, rel in LAW_RELEASES.items()
+                ]
+            }
+        )
+
+    async def add_case_artifact(request: Request) -> JSONResponse:
+        case_id = request.path_params["case_id"]
+        body = await request.json()
+        artifact_type = str(body.get("artifact_type", "Evidence Note"))
+        title = str(body.get("title", "")).strip()
+        content = str(body.get("content", "")).strip()
+        added_by = str(body.get("added_by", "Duty Officer")).strip()
+        if not title or not content:
+            return JSONResponse({"error": "Artifact title and content are required."}, status_code=400)
+        try:
+            artifact = store.add_artifact(
+                case_id=case_id,
+                artifact_type=artifact_type,
+                title=title,
+                content=content,
+                added_by=added_by,
+            )
+        except KeyError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=404)
+        bundle = store.get_bundle(case_id)
+        return JSONResponse(
+            {"artifact": artifact.model_dump(), "bundle_stale": bundle.stale if bundle else True},
+            status_code=201,
+        )
+
+    async def refresh_case_bundle(request: Request) -> JSONResponse:
+        case_id = request.path_params["case_id"]
+        try:
+            bundle = store.refresh_bundle(case_id)
+        except KeyError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=404)
+        return JSONResponse(bundle.model_dump())
+
+    async def query_copilot(request: Request) -> JSONResponse:
+        case_id = request.path_params["case_id"]
+        case = store.get_case(case_id)
+        if not case:
+            return JSONResponse({"error": "Case not found"}, status_code=404)
+        try:
+            body = await request.json()
+            req = CopilotQueryRequest.model_validate(body)
+        except ValidationError as exc:
+            return JSONResponse({"error": exc.errors()}, status_code=422)
+
+        proposal = store.get_proposal(case.proposal_id)
+        bundle = store.get_bundle(case_id) or store.refresh_bundle(case_id)
+        artifacts = store.list_artifacts(case_id)
+        resp = answer_copilot_question(
+            case=case,
+            proposal=proposal,
+            bundle=bundle,
+            artifacts=artifacts,
+            req=req,
+        )
+        return JSONResponse(resp.model_dump())
+
+    async def copilot_feedback(request: Request) -> JSONResponse:
+        case_id = request.path_params["case_id"]
+        if not store.get_case(case_id):
+            return JSONResponse({"error": "Case not found"}, status_code=404)
+        try:
+            body = await request.json()
+            fb = CopilotFeedbackPayload.model_validate(body)
+        except ValidationError as exc:
+            return JSONResponse({"error": exc.errors()}, status_code=422)
+        import hashlib
+
+        fb_id = store.save_copilot_feedback(
+            case_id=case_id,
+            query_id=fb.query_id,
+            query_fingerprint=hashlib.sha256(fb.query_id.encode("utf-8")).hexdigest()[:16],
+            rating=fb.rating,
+            comment=fb.comment,
+        )
+        return JSONResponse({"status": "recorded", "feedback_id": fb_id}, status_code=201)
 
     async def get_metrics(request: Request) -> JSONResponse:
         return JSONResponse(store.compute_metrics())
@@ -196,11 +295,16 @@ def create_app(db_path: str | Path = DB_PATH) -> Starlette:
         Route("/", index, methods=["GET"]),
         Route("/health", health, methods=["GET"]),
         Route("/api/samples", get_samples, methods=["GET"]),
+        Route("/api/law-releases", get_law_releases, methods=["GET"]),
         Route("/api/proposals", create_proposal, methods=["POST"]),
         Route("/api/proposals/{proposal_id}", get_proposal, methods=["GET"]),
         Route("/api/cases", create_case, methods=["POST"]),
         Route("/api/cases", list_cases, methods=["GET"]),
         Route("/api/cases/{case_id}", get_case, methods=["GET"]),
+        Route("/api/cases/{case_id}/artifacts", add_case_artifact, methods=["POST"]),
+        Route("/api/cases/{case_id}/refresh-bundle", refresh_case_bundle, methods=["POST"]),
+        Route("/api/cases/{case_id}/copilot", query_copilot, methods=["POST"]),
+        Route("/api/cases/{case_id}/copilot/feedback", copilot_feedback, methods=["POST"]),
         Route("/api/metrics", get_metrics, methods=["GET"]),
         Mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static"),
     ]

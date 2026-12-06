@@ -228,3 +228,106 @@ def test_api_end_to_end_human_review_and_kpis(tmp_path: Path) -> None:
     assert metrics["total_cases_created"] == 1
     assert metrics["avg_case_creation_sec"] == 42.5
     assert metrics["ai_acceptance_rate_pct"] > 0
+
+
+def test_whole_case_copilot_verdicts_withholding_freshness_and_web_approval(tmp_path: Path) -> None:
+    app = create_app(db_path=tmp_path / "copilot_test.db")
+    client = TestClient(app)
+
+    # Verify versioned law releases
+    rel_resp = client.get("/api/law-releases")
+    assert rel_resp.status_code == 200
+    release_ids = {r["id"] for r in rel_resp.json()["releases"]}
+    assert {"national_2026_11", "maharashtra_2026_11"}.issubset(release_ids)
+
+    # Create a cyber fraud case
+    upi = next(s for s in SAMPLE_COMPLAINTS if s["id"] == "upi_job_fraud")
+    prop = client.post("/api/proposals", json={"raw_text": upi["text"], "use_llm": False}).json()
+    for p in prop["people"]:
+        p["status"] = "accepted"
+    for i in prop["identifiers"]:
+        i["status"] = "accepted"
+    for s in prop["legal_sections"]:
+        if s["bucket"] == "Going In":
+            s["status"] = "accepted"
+
+    created = client.post(
+        "/api/cases",
+        json={
+            "proposal_id": prop["proposal_id"],
+            "officer_name": "Inspector R. Kulkarni",
+            "officer_role": "Investigating Officer",
+            "station_name": "Andheri West PS",
+            "review_duration_sec": 30.0,
+            "people": prop["people"],
+            "identifiers": prop["identifiers"],
+            "offences": prop["offences"],
+            "facts": prop["facts"],
+            "legal_sections": prop["legal_sections"],
+            "final_outcome": "Register FIR",
+        },
+    ).json()
+    case_id = created["case_id"]
+
+    # 1. Legal verdict card + pinpoint source (LKN-01, LKN-03)
+    v_resp = client.post(
+        f"/api/cases/{case_id}/copilot",
+        json={"question": "Compare BNS 318(4) vs BNS 316(2)", "law_release": "national_2026_11"},
+    )
+    assert v_resp.status_code == 200
+    v_data = v_resp.json()
+    verdicts = {c["section_code"]: c for c in v_data["verdict_cards"]}
+    assert verdicts["BNS 318(4)"]["verdict"] == "Fits better"
+    assert verdicts["BNS 316(2)"]["verdict"] == "Does not apply"
+    assert any(s["source_type"] == "Law Release" and s["page_ref"] for s in v_data["sources"])
+
+    # 2. Unsourced / wrong-edition law withholding (LKN-02)
+    wh_resp = client.post(
+        f"/api/cases/{case_id}/copilot",
+        json={
+            "question": "Does IPC 420 or Section 999 BNS apply with Supreme Court judgment?",
+            "law_release": "national_2026_11",
+        },
+    ).json()
+    reason_codes = {w["reason_code"] for w in wh_resp["withheld_claims"]}
+    assert "WRONG_LAW_EDITION" in reason_codes
+    assert "NO_VERIFIED_SOURCE" in reason_codes
+
+    # 3. Attaching CDR artifact marks bundle stale; refresh rebuilds & cross-checks shared contacts (COP-01)
+    art_resp = client.post(
+        f"/api/cases/{case_id}/artifacts",
+        json={
+            "artifact_type": "CDR Analysis",
+            "title": "Tower CDR",
+            "content": "Suspect called +91 9820411223 and linked to vikram.hrpay@okicici",
+            "added_by": "Inspector R. Kulkarni",
+        },
+    )
+    assert art_resp.status_code == 201
+    assert art_resp.json()["bundle_stale"] is True
+
+    ref_resp = client.post(f"/api/cases/{case_id}/refresh-bundle")
+    assert ref_resp.status_code == 200
+    assert ref_resp.json()["stale"] is False
+
+    cdr_q = client.post(
+        f"/api/cases/{case_id}/copilot",
+        json={"question": "Which contacts are shared in CDR and bank records?", "law_release": "national_2026_11"},
+    ).json()
+    assert "9820411223" in cdr_q["answer"]
+    assert "leads to verify" in cdr_q["leads_notice"].lower()
+
+    # 4. Web search approval gate + PII warning (COP-14)
+    web_q = client.post(
+        f"/api/cases/{case_id}/copilot",
+        json={"question": "Search web for Rohan Deshmukh +91 9820411223 RBI circular"},
+    ).json()
+    assert web_q["web_approval"]["status"] == "pending_approval"
+    assert web_q["web_approval"]["contains_pii"] is True
+
+    # Feedback endpoint
+    fb_resp = client.post(
+        f"/api/cases/{case_id}/copilot/feedback",
+        json={"query_id": cdr_q["query_id"], "rating": "up", "comment": "Accurate lead link"},
+    )
+    assert fb_resp.status_code == 201

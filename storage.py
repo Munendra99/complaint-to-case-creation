@@ -8,9 +8,12 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
+from engine.copilot_context import generate_case_ai_data
 from engine.models import (
     AuditEvent,
     CaseApprovalPayload,
+    CaseArtifact,
+    CaseBundle,
     ComplaintProposal,
     CreatedCase,
     ExcludedItemSummary,
@@ -56,6 +59,40 @@ class CaseIntakeStore:
                     accepted_recommendations INTEGER NOT NULL,
                     modified_recommendations INTEGER NOT NULL,
                     payload_json TEXT NOT NULL
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS case_artifacts (
+                    artifact_id TEXT PRIMARY KEY,
+                    case_id TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    payload_json TEXT NOT NULL
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS case_bundles (
+                    case_id TEXT PRIMARY KEY,
+                    bundle_hash TEXT NOT NULL,
+                    stale INTEGER NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    payload_json TEXT NOT NULL
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS copilot_feedback (
+                    feedback_id TEXT PRIMARY KEY,
+                    case_id TEXT NOT NULL,
+                    query_id TEXT NOT NULL,
+                    query_fingerprint TEXT NOT NULL,
+                    rating TEXT NOT NULL,
+                    comment TEXT NOT NULL,
+                    created_at TEXT NOT NULL
                 )
                 """
             )
@@ -234,7 +271,123 @@ class CaseIntakeStore:
                 ),
             )
             conn.commit()
+
+        # Build initial Whole-Case Context Bundle automatically on case creation
+        bundle = generate_case_ai_data(created, proposal, [])
+        self.save_bundle(bundle)
         return created
+
+    def save_bundle(self, bundle: CaseBundle) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO case_bundles
+                (case_id, bundle_hash, stale, updated_at, payload_json)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (
+                    bundle.case_id,
+                    bundle.bundle_hash,
+                    1 if bundle.stale else 0,
+                    bundle.updated_at,
+                    bundle.model_dump_json(),
+                ),
+            )
+            conn.commit()
+
+    def get_bundle(self, case_id: str) -> CaseBundle | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT stale, payload_json FROM case_bundles WHERE case_id = ?",
+                (case_id,),
+            ).fetchone()
+        if not row:
+            return None
+        bundle = CaseBundle.model_validate_json(row["payload_json"])
+        bundle.stale = bool(row["stale"])
+        return bundle
+
+    def mark_bundle_stale(self, case_id: str) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE case_bundles SET stale = 1 WHERE case_id = ?",
+                (case_id,),
+            )
+            conn.commit()
+
+    def refresh_bundle(self, case_id: str) -> CaseBundle:
+        case = self.get_case(case_id)
+        if not case:
+            raise KeyError(f"Case '{case_id}' not found.")
+        proposal = self.get_proposal(case.proposal_id)
+        artifacts = self.list_artifacts(case_id)
+        bundle = generate_case_ai_data(case, proposal, artifacts)
+        self.save_bundle(bundle)
+        return bundle
+
+    def add_artifact(
+        self,
+        *,
+        case_id: str,
+        artifact_type: str,
+        title: str,
+        content: str,
+        added_by: str,
+    ) -> CaseArtifact:
+        if not self.get_case(case_id):
+            raise KeyError(f"Case '{case_id}' not found.")
+        artifact = CaseArtifact(
+            artifact_id=f"art_{uuid.uuid4().hex[:8]}",
+            case_id=case_id,
+            artifact_type=artifact_type,  # type: ignore[arg-type]
+            title=title.strip(),
+            content=content.strip(),
+            added_by=added_by.strip() or "Duty Officer",
+            created_at=datetime.now(timezone.utc).isoformat(),
+        )
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO case_artifacts (artifact_id, case_id, created_at, payload_json)
+                VALUES (?, ?, ?, ?)
+                """,
+                (artifact.artifact_id, case_id, artifact.created_at, artifact.model_dump_json()),
+            )
+            conn.commit()
+        # Mark bundle stale so the officer sees "Case data has changed" dot until refreshed
+        self.mark_bundle_stale(case_id)
+        return artifact
+
+    def list_artifacts(self, case_id: str) -> list[CaseArtifact]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT payload_json FROM case_artifacts WHERE case_id = ? ORDER BY created_at ASC",
+                (case_id,),
+            ).fetchall()
+        return [CaseArtifact.model_validate_json(r["payload_json"]) for r in rows]
+
+    def save_copilot_feedback(
+        self,
+        *,
+        case_id: str,
+        query_id: str,
+        query_fingerprint: str,
+        rating: str,
+        comment: str = "",
+    ) -> str:
+        fb_id = f"fb_{uuid.uuid4().hex[:8]}"
+        now_iso = datetime.now(timezone.utc).isoformat()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO copilot_feedback
+                (feedback_id, case_id, query_id, query_fingerprint, rating, comment, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (fb_id, case_id, query_id, query_fingerprint, rating, comment.strip(), now_iso),
+            )
+            conn.commit()
+        return fb_id
 
     def list_cases(self) -> list[CreatedCase]:
         with self._connect() as conn:

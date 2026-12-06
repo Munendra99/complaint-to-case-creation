@@ -105,19 +105,28 @@
   // Boot metadata & persisted cases
   async function init() {
     try {
-      const [healthRes, samplesRes, casesRes] = await Promise.all([
+      const [healthRes, samplesRes, casesRes, relRes] = await Promise.all([
         fetch("/health"),
         fetch("/api/samples"),
         fetch("/api/cases"),
+        fetch("/api/law-releases"),
       ]);
       const health = await healthRes.json();
       const data = await samplesRes.json();
       const casesData = casesRes.ok ? await casesRes.json() : { cases: [] };
+      const relData = relRes.ok ? await relRes.json() : { releases: [] };
       state.samples = data.samples || [];
       state.bnsCatalog = data.bns_catalog || [];
       state.buckets = data.buckets || [];
       state.outcomes = data.outcomes || [];
       state.storedCases = casesData.cases || [];
+
+      const relSel = $("lawReleaseSelect");
+      if (relSel && relData.releases?.length) {
+        relSel.innerHTML = relData.releases
+          .map((r) => `<option value="${escapeHtml(r.id)}">${escapeHtml(r.label)}</option>`)
+          .join("");
+      }
 
       $("engineStatusPill").textContent = health.groq_available
         ? "Groq LLM + Grounded BNS Engine"
@@ -1090,6 +1099,36 @@
       }
 
       <div class="card">
+        <div class="card-header">
+          <div>
+            <h3>Processed Analyses &amp; Case-Folder Artifacts (${(c.artifacts || []).length})</h3>
+            <p class="muted small">Attach CDR leads, bank statements, witness notes, or IP/OSINT logs for Whole-Case Copilot reasoning.</p>
+          </div>
+          <div class="inline-picker">
+            <button type="button" class="btn btn-outline btn-xs" id="attachSampleLeadBtn">+ Attach Sample CDR / Bank Lead</button>
+            <button type="button" class="btn btn-primary btn-xs" id="addArtifactModalBtn">+ Add Analysis / Note</button>
+          </div>
+        </div>
+        ${
+          (c.artifacts || []).length
+            ? `<div class="item-stack">
+                ${(c.artifacts || [])
+                  .map(
+                    (art) => `<div class="item-card">
+                      <div class="item-top">
+                        <div class="item-title"><span class="pill pill-accent">${escapeHtml(art.artifact_type)}</span> ${escapeHtml(art.title)}</div>
+                        <span class="muted small">${escapeHtml(art.added_by)} · ${escapeHtml(art.created_at.slice(0, 16).replace("T", " "))}</span>
+                      </div>
+                      <div class="small" style="margin-top:6px;white-space:pre-wrap;">${escapeHtml(art.content)}</div>
+                    </div>`
+                  )
+                  .join("")}
+              </div>`
+            : `<p class="muted small">No supplemental analyses attached yet. Attach a CDR or Bank Statement to cross-check shared contacts in the Copilot.</p>`
+        }
+      </div>
+
+      <div class="card">
         <h3>Audit Trail</h3>
         <table class="table">
           <thead><tr><th>Timestamp</th><th>Actor</th><th>Action</th><th>Target</th><th>Details</th></tr></thead>
@@ -1130,7 +1169,285 @@
       URL.revokeObjectURL(url);
     });
     $("printCaseBtn").addEventListener("click", () => window.print());
+
+    $("addArtifactModalBtn").addEventListener("click", () => {
+      openModal(
+        "Attach Case Analysis / Folder Note",
+        `<div class="form-group"><label class="label">Analysis Type</label>
+           <select id="artTypeInput" class="input">
+             <option value="CDR Analysis">CDR Analysis (Call Records)</option>
+             <option value="Bank Statement">Bank Statement</option>
+             <option value="Witness Statement">Witness Statement</option>
+             <option value="IP / OSINT Log">IP / OSINT Log</option>
+             <option value="Investigation Plan">Investigation Plan</option>
+             <option value="Evidence Note">Evidence Note</option>
+           </select>
+         </div>
+         <div class="form-group"><label class="label">Title</label>
+           <input id="artTitleInput" class="input" placeholder="e.g., Suspect CDR Tower & Contact Dump" />
+         </div>
+         <div class="form-group"><label class="label">Findings / Content</label>
+           <textarea id="artContentInput" class="textarea" rows="4" placeholder="Paste CDR summary, phone numbers, UTRs, or witness statement..."></textarea>
+         </div>`,
+        async () => {
+          const title = $("artTitleInput").value.trim();
+          const content = $("artContentInput").value.trim();
+          if (!title || !content) return;
+          const res = await fetch(`/api/cases/${encodeURIComponent(c.case_id)}/artifacts`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              artifact_type: $("artTypeInput").value,
+              title,
+              content,
+              added_by: actorInfo().actor,
+            }),
+          });
+          if (res.ok) {
+            closeModal();
+            await openStoredCase(c.case_id);
+          }
+        }
+      );
+    });
+
+    $("attachSampleLeadBtn").addEventListener("click", async () => {
+      const firstPhone = (c.accepted_identifiers || []).find((i) => i.kind === "Phone")?.value || "+91 9820411223";
+      const firstAcct = (c.accepted_identifiers || []).find((i) => i.kind === "Bank Account" || i.kind === "UPI ID")?.value || "50100488291044";
+      await fetch(`/api/cases/${encodeURIComponent(c.case_id)}/artifacts`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          artifact_type: "CDR Analysis",
+          title: "CDR & Bank Trail Cross-Check (Lead)",
+          content: `CDR dump shows repeated evening calls from ${firstPhone} co-located at Andheri West tower, plus outbound settlement link to ${firstAcct}. Treat as investigative lead pending nodal carrier certification.`,
+          added_by: actorInfo().actor,
+        }),
+      });
+      await openStoredCase(c.case_id);
+    });
+
+    updateBundleFreshnessUI(Boolean(c.bundle?.stale), c.bundle?.updated_at);
+    resetCopilotThread(c);
   }
+
+  function updateBundleFreshnessUI(stale, updatedAt) {
+    const pill = $("bundleStatusPill");
+    if (!pill) return;
+    if (stale) {
+      pill.className = "pill pill-warn";
+      pill.innerHTML = `<span class="stale-dot"></span>Case data has changed`;
+    } else {
+      pill.className = "pill pill-success";
+      pill.textContent = updatedAt ? `Bundle Fresh (${updatedAt.slice(11, 16)} UTC)` : "Bundle Fresh";
+    }
+  }
+
+  function resetCopilotThread(c) {
+    const box = $("copilotMessages");
+    if (!box) return;
+    box.innerHTML = `<div class="copilot-empty muted small">
+      Whole-Case Copilot ready for <strong>${escapeHtml(c.case_id)}</strong>
+      (${c.accepted_people.length} people, ${c.accepted_identifiers.length} IDs, ${(c.artifacts || []).length} analyses).
+      Unsourced legal claims are automatically withheld.
+    </div>`;
+  }
+
+  function formatCopilotText(text) {
+    return escapeHtml(text)
+      .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
+      .replace(/`([^`]+)`/g, "<code>$1</code>")
+      .replace(/\n/g, "<br/>");
+  }
+
+  async function sendCopilotQuery(questionText, webAction = "none", approvedWebQuery = "") {
+    const c = state.currentCase;
+    const q = (questionText || "").trim();
+    if (!c || !q) return;
+
+    const box = $("copilotMessages");
+    const empty = box.querySelector(".copilot-empty");
+    if (empty) empty.remove();
+
+    if (webAction === "none") {
+      const userDiv = document.createElement("div");
+      userDiv.className = "copilot-msg-user";
+      userDiv.textContent = q;
+      box.appendChild(userDiv);
+    }
+
+    const loadingDiv = document.createElement("div");
+    loadingDiv.className = "copilot-msg-bot muted small";
+    loadingDiv.textContent = "Checking Whole-Case Bundle & active Law Release...";
+    box.appendChild(loadingDiv);
+    box.scrollTop = box.scrollHeight;
+
+    try {
+      const res = await fetch(`/api/cases/${encodeURIComponent(c.case_id)}/copilot`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          question: q,
+          law_release: $("lawReleaseSelect")?.value || "national_2026_11",
+          web_approval_action: webAction,
+          approved_web_query: approvedWebQuery,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(JSON.stringify(data.error || "Copilot request failed"));
+      updateBundleFreshnessUI(Boolean(data.bundle_stale), data.bundle_updated_at);
+
+      loadingDiv.className = "copilot-msg-bot";
+      loadingDiv.innerHTML = renderCopilotBotHtml(data);
+      wireCopilotCardEvents(loadingDiv, data);
+      box.scrollTop = box.scrollHeight;
+    } catch (err) {
+      loadingDiv.className = "copilot-msg-bot error-text";
+      loadingDiv.textContent = `Copilot error: ${err.message}`;
+    }
+  }
+
+  function renderCopilotBotHtml(d) {
+    const verdictsHtml = (d.verdict_cards || [])
+      .map((vc) => {
+        const vClass = vc.verdict === "Does not apply" ? "pill-danger" : "pill-success";
+        return `<div class="verdict-card">
+          <div class="item-top">
+            <strong>${escapeHtml(vc.section_code)} — ${escapeHtml(vc.title)}</strong>
+            <span class="pill ${vClass}">${escapeHtml(vc.verdict)}</span>
+          </div>
+          <div class="muted small" style="margin-top:2px;">${escapeHtml(vc.advisory_label)} · ${escapeHtml(vc.punishment)}</div>
+          ${vc.comparison_note ? `<p class="small" style="margin:6px 0 4px 0;">${escapeHtml(vc.comparison_note)}</p>` : ""}
+          <ul class="ingredients-list">
+            ${(vc.ingredients || [])
+              .map((ing) => {
+                const badge = ing.status === "Satisfied" ? "pill-success" : ing.status === "Not satisfied" ? "pill-danger" : "pill-warn";
+                return `<li><span class="pill ${badge}">${escapeHtml(ing.status)}</span> ${escapeHtml(ing.ingredient)}${
+                  ing.evidence_quote ? ` — <em>"${escapeHtml(ing.evidence_quote)}"</em>` : ""
+                }</li>`;
+              })
+              .join("")}
+          </ul>
+        </div>`;
+      })
+      .join("");
+
+    const sourcesHtml = (d.sources || []).length
+      ? `<div style="margin-top:8px;">
+          <strong class="small">Verified Sources (${d.sources.length}):</strong>
+          <ul class="ingredients-list">
+            ${d.sources
+              .map(
+                (s) => `<li><strong>[${escapeHtml(s.source_type)}]</strong> ${escapeHtml(s.citation)}${
+                  s.page_ref ? ` · <em>${escapeHtml(s.page_ref)}</em>` : ""
+                }</li>`
+              )
+              .join("")}
+          </ul>
+        </div>`
+      : "";
+
+    const withheldHtml = (d.withheld_claims || []).length
+      ? `<div class="withheld-box">
+          <strong>Not shown (${d.withheld_claims.length} unsourced / invalid claim(s) withheld):</strong>
+          <ul class="ingredients-list" style="color:#fde68a;">
+            ${d.withheld_claims
+              .map(
+                (w) => `<li><strong>[${escapeHtml(w.reason_code)}]</strong> ${escapeHtml(w.claim_text)} — ${escapeHtml(w.reason_detail)}</li>`
+              )
+              .join("")}
+          </ul>
+        </div>`
+      : "";
+
+    let webHtml = "";
+    if (d.web_approval && d.web_approval.status === "pending_approval") {
+      const wa = d.web_approval;
+      webHtml = `<div class="web-approval-card">
+        <strong>Web Search Approval Required (COP-14)</strong>
+        ${
+          wa.contains_pii
+            ? `<div class="error-text" style="margin:4px 0;">PII Warning: ${escapeHtml(wa.pii_warnings.join("; "))} — edit out sensitive identifiers before approving.</div>`
+            : ""
+        }
+        <input type="text" class="input input-sm web-query-edit" style="width:100%;margin:6px 0;" value="${escapeHtml(wa.proposed_query)}" />
+        <div class="action-row">
+          <button type="button" class="btn btn-primary btn-xs" data-web-act="approve">Approve &amp; Run Search</button>
+          <button type="button" class="btn btn-danger-outline btn-xs" data-web-act="refuse">Refuse</button>
+        </div>
+      </div>`;
+    }
+
+    return `
+      <div>${formatCopilotText(d.answer)}</div>
+      ${d.leads_notice ? `<div class="muted small" style="margin-top:6px;"><em>${escapeHtml(d.leads_notice)}</em></div>` : ""}
+      ${d.review_card_notice ? `<div class="muted small" style="margin-top:4px;"><em>${escapeHtml(d.review_card_notice)}</em></div>` : ""}
+      ${verdictHtml}
+      ${sourcesHtml}
+      ${withheldHtml}
+      ${webHtml}
+      <div class="feedback-row">
+        <span>Query FP: <code>${escapeHtml(d.query_fingerprint)}</code></span>
+        <span class="inline-picker">
+          <button type="button" class="btn btn-ghost btn-xs" data-fb="up" title="Helpful">&#128077;</button>
+          <button type="button" class="btn btn-ghost btn-xs" data-fb="down" title="Needs improvement">&#128078;</button>
+        </span>
+      </div>
+    `;
+  }
+
+  function wireCopilotCardEvents(container, data) {
+    container.querySelectorAll("[data-web-act]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const edited = container.querySelector(".web-query-edit")?.value || data.web_approval?.proposed_query || "";
+        sendCopilotQuery(edited, btn.dataset.webAct, edited);
+      });
+    });
+    container.querySelectorAll("[data-fb]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const c = state.currentCase;
+        if (!c) return;
+        await fetch(`/api/cases/${encodeURIComponent(c.case_id)}/copilot/feedback`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ query_id: data.query_id, rating: btn.dataset.fb, comment: "" }),
+        });
+        btn.parentElement.innerHTML = `<span class="pill pill-success">Feedback saved</span>`;
+      });
+    });
+  }
+
+  $("refreshBundleBtn")?.addEventListener("click", async () => {
+    const c = state.currentCase;
+    if (!c) return;
+    const res = await fetch(`/api/cases/${encodeURIComponent(c.case_id)}/refresh-bundle`, { method: "POST" });
+    if (res.ok) {
+      const b = await res.json();
+      c.bundle = b;
+      updateBundleFreshnessUI(false, b.updated_at);
+    }
+  });
+
+  $("copilotChips")?.querySelectorAll("[data-q]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      $("copilotQuestionInput").value = btn.dataset.q;
+      sendCopilotQuery(btn.dataset.q);
+    });
+  });
+
+  $("copilotSendBtn")?.addEventListener("click", () => {
+    const q = $("copilotQuestionInput").value.trim();
+    if (!q) return;
+    $("copilotQuestionInput").value = "";
+    sendCopilotQuery(q);
+  });
+
+  $("copilotQuestionInput")?.addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter" && !ev.shiftKey) {
+      ev.preventDefault();
+      $("copilotSendBtn").click();
+    }
+  });
 
   function renderCasesTable(cases) {
     const query = ($("registrySearchInput")?.value || "").trim().toLowerCase();

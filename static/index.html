@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Complaint-to-Case Creation — Case Intake Workbench</title>
-  <link rel="stylesheet" href="/static/app.css?v=4" />
+  <link rel="stylesheet" href="/static/app.css?v=5" />
 </head>
 <body>
   <header class="topbar">
@@ -316,9 +316,55 @@
       </div>
     </section>
 
-    <!-- VIEW 3: CASE CREATION SUMMARY & AUDIT -->
+    <!-- VIEW 3: CASE DOSSIER & WHOLE-CASE COPILOT -->
     <section id="view-summary" class="view">
-      <div id="caseSummaryContent"></div>
+      <div class="summary-copilot-layout">
+        <div class="summary-main" id="caseSummaryContent"></div>
+
+        <aside class="card copilot-panel" id="copilotPanel" aria-label="Whole-Case Legal & Investigation Copilot">
+          <div class="copilot-header">
+            <div>
+              <div class="brand-title" style="font-size:0.98rem;">
+                Case Copilot
+                <span class="pill pill-accent">Source-or-Silence</span>
+              </div>
+              <div class="muted small">COP-01 · LKN-01..03 · COP-14</div>
+            </div>
+            <div class="freshness-row" id="copilotFreshnessRow">
+              <span class="pill pill-success" id="bundleStatusPill">Bundle Fresh</span>
+              <button type="button" class="btn btn-outline btn-xs" id="refreshBundleBtn" title="Rebuild Whole-Case Context Bundle">
+                Refresh Case AI Data
+              </button>
+            </div>
+          </div>
+
+          <div class="form-group" style="margin-bottom:8px;">
+            <label class="muted small" for="lawReleaseSelect">Active Law Release</label>
+            <select id="lawReleaseSelect" class="input input-sm" style="width:100%;margin-top:3px;"></select>
+          </div>
+
+          <div class="copilot-chips" id="copilotChips">
+            <button type="button" class="chip-btn" data-q="Does Section 318(4) BNS apply?">BNS 318(4) verdict</button>
+            <button type="button" class="chip-btn" data-q="Compare BNS 318(4) vs BNS 316(2)">318 vs 316</button>
+            <button type="button" class="chip-btn" data-q="Which contacts or identifiers link suspects across CDR and bank records?">Shared contacts</button>
+            <button type="button" class="chip-btn" data-q="Check gaps and contradictions in this case">Gaps check</button>
+            <button type="button" class="chip-btn" data-q="Does IPC 420 or Section 999 BNS apply with Supreme Court judgment?">Test withheld law</button>
+            <button type="button" class="chip-btn" data-q="Search web for RBI circular on cyber fraud bank lien">Web approval</button>
+          </div>
+
+          <div class="copilot-messages" id="copilotMessages">
+            <div class="copilot-empty muted small">
+              Ask any question across the whole case: parties, CDR/bank leads, BNS ingredients, or gaps. Unsourced legal claims are automatically withheld.
+            </div>
+          </div>
+
+          <div class="copilot-input-bar">
+            <textarea id="copilotQuestionInput" class="textarea" rows="2"
+              placeholder="Ask about suspects, CDR/bank leads, or BNS sections..."></textarea>
+            <button type="button" class="btn btn-primary" id="copilotSendBtn">Ask</button>
+          </div>
+        </aside>
+      </div>
     </section>
 
     <!-- VIEW 4: CASE REGISTRY -->
@@ -351,6 +397,6 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=4"></script>
+  <script src="/static/app.js?v=5"></script>
 </body>
 </html>
