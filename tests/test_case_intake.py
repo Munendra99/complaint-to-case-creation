@@ -331,3 +331,23 @@ def test_whole_case_copilot_verdicts_withholding_freshness_and_web_approval(tmp_
         json={"query_id": cdr_q["query_id"], "rating": "up", "comment": "Accurate lead link"},
     )
     assert fb_resp.status_code == 201
+
+    # 5. Targeted factual questions (suspects, witnesses, financial loss) return direct answers
+    sus_q = client.post(
+        f"/api/cases/{case_id}/copilot",
+        json={"question": "give me the suspects names?"},
+    ).json()
+    assert "Vikram Malhotra" in sus_q["answer"]
+    assert "Whole-Case Summary" not in sus_q["answer"]
+
+    wit_q = client.post(
+        f"/api/cases/{case_id}/copilot",
+        json={"question": "who is the witness?"},
+    ).json()
+    assert "Neha Kulkarni" in wit_q["answer"]
+
+    amt_q = client.post(
+        f"/api/cases/{case_id}/copilot",
+        json={"question": "what is the financial loss amount?"},
+    ).json()
+    assert "1,45,000" in amt_q["answer"]

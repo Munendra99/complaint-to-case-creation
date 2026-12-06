@@ -959,6 +959,30 @@
     }
   });
 
+  function formatAuditAction(action) {
+    const map = {
+      AI_PROPOSAL_GENERATED: "AI Proposal Generated",
+      ACCEPT_ITEM: "Accepted Item",
+      REJECT_ITEM: "Rejected Item",
+      EDIT_PERSON: "Edited Person",
+      EDIT_IDENTIFIER: "Edited Identifier",
+      ADD_PERSON: "Added Person",
+      ADD_IDENTIFIER: "Added Identifier",
+      ACCEPT_BNS_SECTION: "Accepted BNS Section",
+      REJECT_BNS_SECTION: "Rejected BNS Section",
+      MOVE_BNS_BUCKET: "Moved BNS Bucket",
+      ADD_BNS_SECTION: "Added BNS Section",
+      SECTION_ALREADY_PRESENT: "Section Already Present",
+      SELECT_OUTCOME: "Selected Outcome",
+      CASE_CREATED_APPROVED: "Case Created & Approved",
+    };
+    if (map[action]) return map[action];
+    return String(action || "")
+      .replaceAll("_", " ")
+      .toLowerCase()
+      .replace(/\b\w/g, (ch) => ch.toUpperCase());
+  }
+
   function renderCaseSummary(c) {
     const srcText = c.source_document?.raw_text || "";
     $("caseSummaryContent").innerHTML = `
@@ -973,11 +997,6 @@
             </p>
           </div>
           <div class="action-row">
-            <span class="pill pill-success">Outcome: ${escapeHtml(c.final_outcome)}</span>
-            ${c.outcome_overridden ? `<span class="pill pill-warn">Overridden from ${escapeHtml(c.ai_recommended_outcome)}</span>` : ""}
-            <button type="button" class="btn btn-primary btn-sm" id="backToRegistryBtn">Case Registry (All Cases) &rarr;</button>
-            <button type="button" class="btn btn-outline btn-sm" id="reopenWorkbenchBtn">Open in Review Workbench</button>
-            <button type="button" class="btn btn-outline btn-sm" id="exportJsonCaseBtn">Export JSON</button>
             <button type="button" class="btn btn-outline btn-sm" id="printCaseBtn">Print Summary</button>
           </div>
         </div>
@@ -1099,36 +1118,6 @@
       }
 
       <div class="card">
-        <div class="card-header">
-          <div>
-            <h3>Processed Analyses &amp; Case-Folder Artifacts (${(c.artifacts || []).length})</h3>
-            <p class="muted small">Attach CDR leads, bank statements, witness notes, or IP/OSINT logs for Whole-Case Copilot reasoning.</p>
-          </div>
-          <div class="inline-picker">
-            <button type="button" class="btn btn-outline btn-xs" id="attachSampleLeadBtn">+ Attach Sample CDR / Bank Lead</button>
-            <button type="button" class="btn btn-primary btn-xs" id="addArtifactModalBtn">+ Add Analysis / Note</button>
-          </div>
-        </div>
-        ${
-          (c.artifacts || []).length
-            ? `<div class="item-stack">
-                ${(c.artifacts || [])
-                  .map(
-                    (art) => `<div class="item-card">
-                      <div class="item-top">
-                        <div class="item-title"><span class="pill pill-accent">${escapeHtml(art.artifact_type)}</span> ${escapeHtml(art.title)}</div>
-                        <span class="muted small">${escapeHtml(art.added_by)} · ${escapeHtml(art.created_at.slice(0, 16).replace("T", " "))}</span>
-                      </div>
-                      <div class="small" style="margin-top:6px;white-space:pre-wrap;">${escapeHtml(art.content)}</div>
-                    </div>`
-                  )
-                  .join("")}
-              </div>`
-            : `<p class="muted small">No supplemental analyses attached yet. Attach a CDR or Bank Statement to cross-check shared contacts in the Copilot.</p>`
-        }
-      </div>
-
-      <div class="card">
         <h3>Audit Trail</h3>
         <table class="table">
           <thead><tr><th>Timestamp</th><th>Actor</th><th>Action</th><th>Target</th><th>Details</th></tr></thead>
@@ -1138,7 +1127,7 @@
                 (ev) => `<tr>
                   <td class="small muted">${escapeHtml(ev.timestamp.replace("T", " ").slice(0, 19))}</td>
                   <td>${escapeHtml(ev.actor)} <span class="muted small">(${escapeHtml(ev.role)})</span></td>
-                  <td><span class="pill pill-neutral">${escapeHtml(ev.action)}</span></td>
+                  <td><span class="pill pill-neutral">${escapeHtml(formatAuditAction(ev.action))}</span></td>
                   <td>${escapeHtml(ev.target_label)}</td>
                   <td class="small muted">${escapeHtml(ev.reason)}</td>
                 </tr>`
@@ -1156,76 +1145,8 @@
       </div>
     `;
 
-    $("backToRegistryBtn").addEventListener("click", () => switchView("registry"));
     $("bottomToRegistryBtn").addEventListener("click", () => switchView("registry"));
-    $("reopenWorkbenchBtn").addEventListener("click", () => reopenCaseInWorkbench(c));
-    $("exportJsonCaseBtn").addEventListener("click", () => {
-      const blob = new Blob([JSON.stringify(c, null, 2)], { type: "application/json" });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = `${c.case_id}.json`;
-      a.click();
-      URL.revokeObjectURL(url);
-    });
     $("printCaseBtn").addEventListener("click", () => window.print());
-
-    $("addArtifactModalBtn").addEventListener("click", () => {
-      openModal(
-        "Attach Case Analysis / Folder Note",
-        `<div class="form-group"><label class="label">Analysis Type</label>
-           <select id="artTypeInput" class="input">
-             <option value="CDR Analysis">CDR Analysis (Call Records)</option>
-             <option value="Bank Statement">Bank Statement</option>
-             <option value="Witness Statement">Witness Statement</option>
-             <option value="IP / OSINT Log">IP / OSINT Log</option>
-             <option value="Investigation Plan">Investigation Plan</option>
-             <option value="Evidence Note">Evidence Note</option>
-           </select>
-         </div>
-         <div class="form-group"><label class="label">Title</label>
-           <input id="artTitleInput" class="input" placeholder="e.g., Suspect CDR Tower & Contact Dump" />
-         </div>
-         <div class="form-group"><label class="label">Findings / Content</label>
-           <textarea id="artContentInput" class="textarea" rows="4" placeholder="Paste CDR summary, phone numbers, UTRs, or witness statement..."></textarea>
-         </div>`,
-        async () => {
-          const title = $("artTitleInput").value.trim();
-          const content = $("artContentInput").value.trim();
-          if (!title || !content) return;
-          const res = await fetch(`/api/cases/${encodeURIComponent(c.case_id)}/artifacts`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              artifact_type: $("artTypeInput").value,
-              title,
-              content,
-              added_by: actorInfo().actor,
-            }),
-          });
-          if (res.ok) {
-            closeModal();
-            await openStoredCase(c.case_id);
-          }
-        }
-      );
-    });
-
-    $("attachSampleLeadBtn").addEventListener("click", async () => {
-      const firstPhone = (c.accepted_identifiers || []).find((i) => i.kind === "Phone")?.value || "+91 9820411223";
-      const firstAcct = (c.accepted_identifiers || []).find((i) => i.kind === "Bank Account" || i.kind === "UPI ID")?.value || "50100488291044";
-      await fetch(`/api/cases/${encodeURIComponent(c.case_id)}/artifacts`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          artifact_type: "CDR Analysis",
-          title: "CDR & Bank Trail Cross-Check (Lead)",
-          content: `CDR dump shows repeated evening calls from ${firstPhone} co-located at Andheri West tower, plus outbound settlement link to ${firstAcct}. Treat as investigative lead pending nodal carrier certification.`,
-          added_by: actorInfo().actor,
-        }),
-      });
-      await openStoredCase(c.case_id);
-    });
 
     updateBundleFreshnessUI(Boolean(c.bundle?.stale), c.bundle?.updated_at);
     resetCopilotThread(c);
@@ -1382,12 +1303,12 @@
       <div>${formatCopilotText(d.answer)}</div>
       ${d.leads_notice ? `<div class="muted small" style="margin-top:6px;"><em>${escapeHtml(d.leads_notice)}</em></div>` : ""}
       ${d.review_card_notice ? `<div class="muted small" style="margin-top:4px;"><em>${escapeHtml(d.review_card_notice)}</em></div>` : ""}
-      ${verdictHtml}
+      ${verdictsHtml}
       ${sourcesHtml}
       ${withheldHtml}
       ${webHtml}
       <div class="feedback-row">
-        <span>Query FP: <code>${escapeHtml(d.query_fingerprint)}</code></span>
+        <span>Was this helpful?</span>
         <span class="inline-picker">
           <button type="button" class="btn btn-ghost btn-xs" data-fb="up" title="Helpful">&#128077;</button>
           <button type="button" class="btn btn-ghost btn-xs" data-fb="down" title="Needs improvement">&#128078;</button>

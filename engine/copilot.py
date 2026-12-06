@@ -377,6 +377,183 @@ def _check_gaps_and_contradictions(
     return answer, src
 
 
+def _answer_targeted_case_question(
+    *,
+    q: str,
+    q_low: str,
+    case: CreatedCase,
+    proposal: ComplaintProposal | None,
+    bundle: CaseBundle,
+    artifacts: list[CaseArtifact],
+) -> tuple[str, list[PinpointSource]] | None:
+    """Answer specific factual questions directly from the Case Context Bundle."""
+    srcs: list[PinpointSource] = []
+
+    # 1. Suspects / Accused
+    if any(kw in q_low for kw in ("suspect", "accused", "culprit", "perpetrator", "alias")):
+        suspects = [p for p in case.accepted_people if p.role == "Suspect"]
+        if suspects:
+            lines = [f"**Suspect(s) in {case.case_id}:**"]
+            for s in suspects:
+                minor_tag = " · **Minor/Juvenile**" if s.is_minor else ""
+                age_tag = f" · Age: {s.age_estimate}" if s.age_estimate else ""
+                lines.append(f"- **{s.name}**{age_tag}{minor_tag} — {s.details or 'Named suspect'}")
+                if s.source_quote:
+                    srcs.append(
+                        PinpointSource(
+                            source_type="Case Bundle",
+                            citation=f"People & Roles ({s.name})",
+                            excerpt=s.source_quote,
+                        )
+                    )
+            # Also surface suspect-linked handles/accounts if present
+            suspect_ids = [
+                i for i in case.accepted_identifiers
+                if any(tok in i.context.lower() for tok in ("suspect", "caller", "telegram", "transferred", "beneficiary", "impersonat", "alias"))
+            ]
+            if suspect_ids:
+                lines.append("\n**Associated Suspect Identifiers / Handles:**")
+                for i in suspect_ids[:5]:
+                    lines.append(f"- **{i.kind}:** `{i.value}`")
+            return "\n".join(lines), srcs or [
+                PinpointSource(source_type="Case Bundle", citation=f"People & Roles ({case.case_id})", excerpt="Approved suspect list")
+            ]
+        return f"No named suspect is recorded in the approved people list for **{case.case_id}**.", [
+            PinpointSource(source_type="Case Bundle", citation=f"People & Roles ({case.case_id})", excerpt="0 suspects recorded")
+        ]
+
+    # 2. Complainant / Victim / Witness / Parties
+    if any(kw in q_low for kw in ("complainant", "informant", "victim", "witness", "people", "parties", "minor", "juvenile")):
+        role_filter: str | None = None
+        if "complainant" in q_low or "informant" in q_low:
+            role_filter = "Complainant"
+        elif "victim" in q_low:
+            role_filter = "Victim"
+        elif "witness" in q_low:
+            role_filter = "Witness"
+
+        matched = [
+            p for p in case.accepted_people
+            if (role_filter is None or p.role == role_filter)
+            and ("minor" not in q_low and "juvenile" not in q_low or p.is_minor)
+        ]
+        if matched:
+            heading = role_filter or "Recorded Parties"
+            lines = [f"**{heading} in {case.case_id}:**"]
+            for p in matched:
+                age_tag = f" (Age {p.age_estimate})" if p.age_estimate else ""
+                minor_tag = " [Minor]" if p.is_minor else ""
+                lines.append(f"- **{p.name}** — {p.role}{age_tag}{minor_tag}: {p.details or 'Verified party'}")
+                if p.source_quote:
+                    srcs.append(
+                        PinpointSource(
+                            source_type="Case Bundle",
+                            citation=f"People & Roles ({p.name})",
+                            excerpt=p.source_quote,
+                        )
+                    )
+            return "\n".join(lines), srcs or [
+                PinpointSource(source_type="Case Bundle", citation=f"People & Roles ({case.case_id})", excerpt="Verified party records")
+            ]
+        return f"No matching {role_filter or 'party'} record found in **{case.case_id}**.", []
+
+    # 3. Financial loss / amounts / transactions
+    if any(kw in q_low for kw in ("amount", "money", "loss", "usd", "rs", "rupee", "lakh", "transfer", "value")):
+        fin_facts = [f for f in case.accepted_facts if "financial" in f.category.lower()]
+        money_lines = [
+            line.strip("- ")
+            for line in bundle.markdown.splitlines()
+            if re.search(r"rs\.?\s*[\d,]+|\b\d+\s*usd\b|₹\s*[\d,]+", line, re.I)
+        ]
+        lines = [f"**Financial Loss & Transaction Details ({case.case_id}):**"]
+        for f in fin_facts:
+            lines.append(f"- {f.statement}")
+        for ml in money_lines[:4]:
+            if ml not in "\n".join(lines):
+                lines.append(f"- {ml[:180]}")
+        acct_ids = [i for i in case.accepted_identifiers if i.kind in {"Bank Account", "UPI ID", "IFSC"}]
+        if acct_ids:
+            lines.append("\n**Payment Destinations:**")
+            for i in acct_ids:
+                lines.append(f"- **{i.kind}:** `{i.value}`")
+        return "\n".join(lines), [
+            PinpointSource(source_type="Case Bundle", citation=f"Financial Facts ({case.case_id})", excerpt=lines[1][:180] if len(lines) > 1 else "Case facts")
+        ]
+
+    # 4. Timeline / Location
+    if any(kw in q_low for kw in ("when", "date", "time", "timeline", "where", "location", "place", "address", "station")):
+        tl_facts = [
+            f for f in case.accepted_facts
+            if f.category in {"Timeline", "Location"}
+        ]
+        lines = [f"**Timeline & Location Details ({case.case_id}):**", f"- **Station:** {case.station_name}"]
+        for f in tl_facts:
+            lines.append(f"- **[{f.category}]** {f.statement}")
+        if not tl_facts and proposal:
+            date_hits = re.findall(r"[^.\n]*\b\d{1,2}[-/][A-Za-z0-9]{2,4}[-/]\d{2,4}\b[^.\n]*", proposal.raw_text)
+            for dh in date_hits[:3]:
+                lines.append(f"- {dh.strip()}")
+        return "\n".join(lines), [
+            PinpointSource(source_type="Case Bundle", citation=f"Timeline & Location ({case.case_id})", excerpt=lines[-1][:180])
+        ]
+
+    # 5. Outcome / Audit / Officer / FIR
+    if any(kw in q_low for kw in ("outcome", "fir", "audit", "who approved", "officer", "created")):
+        lines = [
+            f"**Case Disposition & Audit ({case.case_id}):**",
+            f"- **Final Outcome:** {case.final_outcome} (AI recommended: {case.ai_recommended_outcome})",
+            f"- **Approved By:** {case.officer_name} ({case.officer_role}) at {case.station_name}",
+            f"- **Officer Remarks:** {case.officer_notes or 'None'}",
+            f"- **Audit Events Logged:** {len(case.audit_events)}",
+        ]
+        if case.outcome_override_reason:
+            lines.append(f"- **Disposition Justification:** {case.outcome_override_reason}")
+        return "\n".join(lines), [
+            PinpointSource(source_type="Case Bundle", citation=f"Case Log & Audit ({case.case_id})", excerpt=f"Approved by {case.officer_name}")
+        ]
+
+    # 6. Incident narrative / facts / what happened
+    if any(kw in q_low for kw in ("what happened", "incident", "story", "facts", "brief", "explain")):
+        lines = [f"**Verified Case Facts & Offences ({case.case_id}):**"]
+        for o in case.accepted_offences:
+            lines.append(f"- **[{o.severity}] {o.label}:** {o.summary}")
+        for f in case.accepted_facts:
+            lines.append(f"- **[{f.category}]** {f.statement}")
+        return "\n".join(lines), [
+            PinpointSource(source_type="Case Bundle", citation=f"Verified Facts ({case.case_id})", excerpt=lines[1][:180] if len(lines) > 1 else "Case facts")
+        ]
+
+    # 7. Specific keyword search across Case Bundle lines (e.g., telegram, teamviewer, trojan, pan, etc.)
+    stopwords = {"what", "which", "where", "when", "who", "whom", "whose", "give", "tell", "show", "find", "list", "this", "that", "these", "those", "with", "from", "about", "into", "case", "name", "names", "have", "been", "were", "does", "please", "the", "are", "for", "and", "can", "you"}
+    terms = [t for t in re.findall(r"[a-z0-9@._+-]{3,}", q_low) if t not in stopwords]
+    if terms:
+        matched_lines: list[str] = []
+        for line in bundle.markdown.splitlines():
+            clean = line.strip()
+            if not clean or clean.startswith("## "):
+                continue
+            low_line = clean.lower()
+            hits = sum(1 for t in terms if t in low_line)
+            if hits > 0:
+                matched_lines.append((hits, clean))
+        if matched_lines:
+            matched_lines.sort(key=lambda x: x[0], reverse=True)
+            top = [ln for _, ln in matched_lines[:6]]
+            return (
+                f"**Matching Details in {case.case_id} for `{', '.join(terms[:4])}`:**\n"
+                + "\n".join(ln if ln.startswith("- ") else f"- {ln}" for ln in top),
+                [
+                    PinpointSource(
+                        source_type="Case Bundle",
+                        citation=f"Case Bundle Match ({case.case_id})",
+                        excerpt=top[0][:200],
+                    )
+                ],
+            )
+
+    return None
+
+
 def _try_groq_whole_case_summary(
     question: str,
     bundle: CaseBundle,
@@ -649,29 +826,42 @@ def answer_copilot_question(
         review_notice = "Advisory review card only — not saved to official case record or exported."
 
     if not answer_parts:
-        # Try bounded Groq synthesis if available, followed strictly by Claims Checker
-        llm_ans, llm_claims = _try_groq_whole_case_summary(q, bundle, rel_label)
-        if llm_ans:
-            answer_parts.append(llm_ans)
-            candidate_claims.extend(llm_claims)
+        # Try targeted whole-case lookup first, then bounded Groq synthesis, then concise summary
+        targeted = _answer_targeted_case_question(
+            q=q,
+            q_low=q_low,
+            case=case,
+            proposal=proposal,
+            bundle=bundle,
+            artifacts=artifacts,
+        )
+        if targeted:
+            ans_text, ans_srcs = targeted
+            answer_parts.append(ans_text)
+            sources.extend(ans_srcs)
         else:
-            people_str = ", ".join(f"{p.name} ({p.role})" for p in case.accepted_people) or "None"
-            ids_str = ", ".join(f"{i.kind}: {i.value}" for i in case.accepted_identifiers[:6]) or "None"
-            secs_str = ", ".join(s.section_code for s in case.accepted_legal_sections) or "None"
-            answer_parts.append(
-                f"**Whole-Case Summary for {case.case_id} ({case.final_outcome}):**\n"
-                f"- **Parties:** {people_str}\n"
-                f"- **Digital Identifiers:** {ids_str}\n"
-                f"- **Applied Sections:** {secs_str}\n"
-                f"- **Supplemental Analyses Attached:** {len(artifacts)} ({', '.join(a.artifact_type for a in artifacts) or 'None'})"
-            )
-            sources.append(
-                PinpointSource(
-                    source_type="Case Bundle",
-                    citation=f"Case Bundle ({case.case_id})",
-                    excerpt=bundle.markdown[:220],
+            llm_ans, llm_claims = _try_groq_whole_case_summary(q, bundle, rel_label)
+            if llm_ans:
+                answer_parts.append(llm_ans)
+                candidate_claims.extend(llm_claims)
+            else:
+                people_str = ", ".join(f"{p.name} ({p.role})" for p in case.accepted_people) or "None"
+                ids_str = ", ".join(f"{i.kind}: {i.value}" for i in case.accepted_identifiers[:6]) or "None"
+                secs_str = ", ".join(s.section_code for s in case.accepted_legal_sections) or "None"
+                answer_parts.append(
+                    f"**Whole-Case Summary for {case.case_id} ({case.final_outcome}):**\n"
+                    f"- **Parties:** {people_str}\n"
+                    f"- **Digital Identifiers:** {ids_str}\n"
+                    f"- **Applied Sections:** {secs_str}\n"
+                    f"- **Supplemental Analyses Attached:** {len(artifacts)} ({', '.join(a.artifact_type for a in artifacts) or 'None'})"
                 )
-            )
+                sources.append(
+                    PinpointSource(
+                        source_type="Case Bundle",
+                        citation=f"Case Bundle ({case.case_id})",
+                        excerpt=bundle.markdown[:220],
+                    )
+                )
 
     # 5. Run Claims Checker across all candidate legal claims before returning
     verified_law_sources, checked_withheld = verify_legal_claims(
